@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Vocalink">
+  <meta name="theme-color" content="#0f1117">
+  <title>Vocalink</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <header>
+    <h1>Vocalink</h1>
+    <div class="nav-row" id="main-tabs" style="display:none">
+      <button id="tab-train"     class="btn-small inactive-tab" onclick="switchTab('train')">Train</button>
+      <button id="tab-recognize" class="btn-small active-tab"   onclick="switchTab('recognize')">Speak</button>
+    </div>
+  </header>
+
+
+  <!-- ══════════════════════════════════════════════════════════
+       SCREEN 1: First-time setup — enter the vocabulary
+       ══════════════════════════════════════════════════════════ -->
+
+  <div id="setup-screen" class="screen">
+
+    <div class="card">
+      <h2>Welcome — set up your vocabulary</h2>
+      <p style="color:var(--text-dim); font-size:0.95rem; margin-bottom:16px;">
+        Enter the words or short phrases you want to recognize.
+        You can add up to 20. You can change these later.
+      </p>
+      <div id="word-input-grid"></div>
+    </div>
+
+    <button class="btn-primary" onclick="saveSetup()">
+      Save words and continue →
+    </button>
+
+  </div>
+
+
+  <!-- ══════════════════════════════════════════════════════════
+       SCREEN 2: Training — record samples for each word
+       ══════════════════════════════════════════════════════════ -->
+
+  <div id="train-screen" class="screen">
+
+    <div class="card">
+      <h2>Training</h2>
+      <p style="color:var(--text-dim); font-size:0.9rem; margin-bottom:14px;">
+        Tap a word, then record yourself saying it
+        <strong style="color:var(--text)">5 times</strong>.
+        Green border = done.
+      </p>
+      <div id="train-word-grid"></div>
+    </div>
+
+    <!-- Recording panel — shown when a word is selected -->
+    <div id="train-panel" class="card" style="display:none">
+
+      <h2>Recording</h2>
+
+      <p style="font-size:1.2rem; font-weight:700; margin-bottom:10px;">
+        Say: <span id="train-word-label" style="color:var(--accent)"></span>
+      </p>
+
+      <div class="sample-dots" id="train-dots"></div>
+
+      <div style="margin-top:16px; margin-bottom:12px;">
+        <div class="section-label" style="margin-bottom:6px;">Microphone level</div>
+        <div id="train-meter-wrap" style="background:var(--surface2);border-radius:8px;height:14px;overflow:hidden">
+          <div id="train-meter-bar" style="height:100%;width:0%;background:var(--accent);border-radius:8px;transition:width 0.05s linear"></div>
+        </div>
+        <div class="section-label" style="margin-bottom:6px; margin-top:10px;">Recording time</div>
+        <div style="background:var(--surface2);border-radius:8px;height:14px;overflow:hidden">
+          <div id="train-progress-bar" style="height:100%;width:0%;background:var(--red);border-radius:8px;"></div>
+        </div>
+      </div>
+
+      <p id="train-status" class="status-text">Press Record, then say the word.</p>
+
+      <!-- Record / Stop button pair for training -->
+      <div class="record-stop-row" style="margin-top:10px;">
+        <button class="btn-primary" id="btn-train-record" onclick="trainRecord()">
+          ● Record
+        </button>
+        <button class="btn-danger" id="btn-train-stop" onclick="stopRecording()"
+                style="display:none">
+          ■ Stop
+        </button>
+      </div>
+
+    </div>
+
+    <div style="display:flex; gap:10px;">
+      <button class="btn-neutral" onclick="showScreen('setup-screen'); buildSetupInputs()">
+        ← Edit words
+      </button>
+      <button class="btn-success" onclick="switchTab('recognize'); document.getElementById('main-tabs').style.display='flex'">
+        Go to Speak →
+      </button>
+    </div>
+
+  </div>
+
+
+  <!-- ══════════════════════════════════════════════════════════
+       SCREEN 3: Recognition — the daily-use screen
+       ══════════════════════════════════════════════════════════ -->
+
+  <div id="recognize-screen" class="screen">
+
+    <!-- Result display -->
+    <div id="result-box">
+      <div id="result-word" style="color:var(--text-dim)">—</div>
+      <div id="result-confidence"></div>
+    </div>
+
+    <!-- Level meter + progress bar (visible while recording) -->
+    <div>
+      <div id="meter-wrap" style="margin-bottom:8px"><div id="meter-bar"></div></div>
+      <div style="background:var(--surface2);border-radius:8px;height:10px;overflow:hidden;margin-bottom:10px;">
+        <div id="speak-progress-bar" style="height:100%;width:0%;background:var(--red);border-radius:8px;"></div>
+      </div>
+      <p id="status-text" class="status-text">Press the button, then speak.</p>
+    </div>
+
+    <!-- Big speak button + matching Stop button -->
+    <button id="btn-speak" onclick="window.startRecognition()">
+      <span>🎙 Speak</span>
+      <span class="sub">Press, then say a word</span>
+    </button>
+
+    <button id="btn-speak-stop" class="btn-danger btn-speak-stop"
+            onclick="stopRecording()" style="display:none">
+      ■ Stop recording
+    </button>
+
+    <!-- Confirm / reject row — hidden until match is made -->
+    <div id="confirm-row" style="display:none">
+      <button class="btn-success" onclick="confirmYes()">✓ Yes</button>
+      <button class="btn-danger"  onclick="confirmNo()">✗ No</button>
+    </div>
+
+    <hr class="divider">
+
+    <!-- Quick link back to training -->
+    <div style="display:flex; gap:10px;">
+      <button class="btn-neutral btn-small"
+              onclick="switchTab('train')">
+        Train more words
+      </button>
+      <button class="btn-neutral btn-small"
+              onclick="showScreen('setup-screen'); buildSetupInputs()">
+        Edit vocabulary
+      </button>
+    </div>
+
+  </div>
+
+</div><!-- #app -->
+
+<script src="app.js"></script>
+</body>
+</html>

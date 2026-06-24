@@ -1,0 +1,333 @@
+/* ================================================================
+   VOCALINK — stylesheet
+   Design priorities:
+     • Very large touch targets (min 80px) for motor-impaired users
+     • High contrast throughout
+     • Clean two-state layout: Training mode vs Recognition mode
+   ================================================================ */
+
+:root {
+  --bg:          #0f1117;
+  --surface:     #1c1f2b;
+  --surface2:    #252836;
+  --accent:      #4f8ef7;
+  --accent-dim:  #2a4d9e;
+  --green:       #3ecf8e;
+  --red:         #e05c5c;
+  --amber:       #f5a623;
+  --text:        #e8eaf0;
+  --text-dim:    #8a8fa8;
+  --radius:      18px;
+  --radius-sm:   10px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "Helvetica Neue", Arial, sans-serif;
+  font-size: 18px;
+  line-height: 1.5;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+/* ── Layout ─────────────────────────────────────────────────── */
+
+#app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  max-width: 700px;
+  margin: 0 auto;
+  padding: 20px 16px 32px;
+  gap: 20px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+header h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: var(--accent);
+}
+
+/* ── Screen management ──────────────────────────────────────── */
+
+.screen { display: none; flex-direction: column; gap: 18px; }
+.screen.active { display: flex; }
+
+/* ── Cards / panels ─────────────────────────────────────────── */
+
+.card {
+  background: var(--surface);
+  border-radius: var(--radius);
+  padding: 22px 20px;
+}
+
+.card h2 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.85rem;
+}
+
+/* ── Buttons ─────────────────────────────────────────────────── */
+
+button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 1rem;
+  transition: opacity 0.12s, transform 0.08s;
+  -webkit-appearance: none;
+  min-height: 60px;
+  padding: 0 24px;
+}
+
+button:active { transform: scale(0.97); opacity: 0.85; }
+button:disabled { opacity: 0.35; pointer-events: none; }
+
+.btn-primary   { background: var(--accent);       color: #fff; width: 100%; }
+.btn-success   { background: var(--green);         color: #0f1117; width: 100%; }
+.btn-danger    { background: var(--red);           color: #fff; width: 100%; }
+.btn-neutral   { background: var(--surface2);      color: var(--text); width: 100%; }
+.btn-small     { min-height: 46px; font-size: 0.9rem; padding: 0 16px; width: auto; }
+
+/* ── Record / Stop paired layout ────────────────────────────── */
+/* Used in the training panel — Record and Stop swap in place    */
+
+.record-stop-row {
+  display: flex;
+  gap: 10px;
+}
+
+.record-stop-row button {
+  flex: 1;
+}
+
+/* ── The big Speak button on the recognition screen ─────────── */
+
+#btn-speak {
+  min-height: 140px;
+  border-radius: 24px;
+  font-size: 1.4rem;
+  background: var(--accent);
+  color: #fff;
+  width: 100%;
+  flex-direction: column;
+  gap: 6px;
+}
+#btn-speak .sub { font-size: 0.85rem; font-weight: 400; opacity: 0.75; }
+#btn-speak.recording {
+  background: var(--red);
+  animation: pulse 1s ease-in-out infinite;
+}
+
+/* Stop button on the recognition screen — same visual weight as Speak */
+.btn-speak-stop {
+  min-height: 80px;
+  border-radius: 24px;
+  font-size: 1.2rem;
+  width: 100%;
+}
+
+@keyframes pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(224,92,92,0.4); }
+  50%       { box-shadow: 0 0 0 18px rgba(224,92,92,0); }
+}
+
+/* ── Word grid ────────────────────────────────────────────────── */
+
+#word-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.word-tile {
+  background: var(--surface2);
+  border-radius: var(--radius-sm);
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  border: 2px solid transparent;
+  transition: border-color 0.15s, background 0.15s;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 4px;
+}
+.word-tile:active { background: var(--accent-dim); }
+.word-tile.trained   { border-color: var(--green); }
+.word-tile.selected  { border-color: var(--accent); background: var(--accent-dim); }
+.word-tile .badge {
+  font-size: 0.7rem;
+  color: var(--text-dim);
+  font-weight: 400;
+}
+.word-tile.trained .badge { color: var(--green); }
+
+/* ── Level meter ─────────────────────────────────────────────── */
+
+#meter-wrap {
+  background: var(--surface2);
+  border-radius: 8px;
+  height: 14px;
+  overflow: hidden;
+}
+
+#meter-bar {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 8px;
+  transition: width 0.05s linear;
+}
+
+/* ── Status / result display ────────────────────────────────── */
+
+#result-box {
+  background: var(--surface2);
+  border-radius: var(--radius);
+  padding: 22px;
+  text-align: center;
+  min-height: 90px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+#result-word {
+  font-size: 2rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+#result-confidence {
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+
+/* ── Training progress indicator ───────────────────────────── */
+
+.sample-dots {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.dot {
+  width: 16px; height: 16px;
+  border-radius: 50%;
+  background: var(--surface2);
+  border: 2px solid var(--text-dim);
+  transition: background 0.2s, border-color 0.2s;
+}
+.dot.filled  { background: var(--green);  border-color: var(--green);  }
+.dot.current { background: var(--amber);  border-color: var(--amber);  }
+
+/* ── Nav / mode toggle ──────────────────────────────────────── */
+
+.nav-row {
+  display: flex;
+  gap: 10px;
+}
+.nav-row button { flex: 1; min-height: 52px; font-size: 0.95rem; }
+.nav-row .active-tab { background: var(--accent); color: #fff; }
+.nav-row .inactive-tab { background: var(--surface2); color: var(--text-dim); }
+
+/* ── Confirmation row ───────────────────────────────────────── */
+
+#confirm-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+/* ── Misc ─────────────────────────────────────────────────────── */
+
+.status-text {
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 0.95rem;
+  min-height: 24px;
+}
+
+.section-label {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+hr.divider {
+  border: none;
+  border-top: 1px solid var(--surface2);
+  margin: 4px 0;
+}
+
+/* ── Setup / onboarding screen ──────────────────────────────── */
+
+#setup-screen input[type="text"] {
+  background: var(--surface2);
+  border: 2px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 1rem;
+  padding: 14px 16px;
+  width: 100%;
+  outline: none;
+  transition: border-color 0.15s;
+}
+#setup-screen input:focus { border-color: var(--accent); }
+
+#word-input-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+#word-input-grid .word-num {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+#word-input-grid .num-label {
+  color: var(--text-dim);
+  font-size: 0.9rem;
+  min-width: 24px;
+  text-align: right;
+}
+
+/* Responsive tweaks for phone vs tablet */
+@media (min-width: 600px) {
+  #btn-speak { min-height: 180px; font-size: 1.7rem; }
+  .btn-speak-stop { min-height: 100px; font-size: 1.4rem; }
+  #result-word { font-size: 2.6rem; }
+}
