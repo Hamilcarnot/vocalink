@@ -1,5 +1,5 @@
 // ================================================================
-// VOCALINK — app.js
+// VOCALINK — app.js  (v2)
 //
 // Architecture overview:
 //   • Audio recording via Web Audio API / MediaRecorder
@@ -8,57 +8,80 @@
 //   • Storage: IndexedDB (persists between sessions, works offline)
 //   • TTS: Web Speech API (built into iOS Safari)
 //
-// The three screens:
-//   1. setup    — enter words for the vocabulary
-//   2. training — record 5 samples of each word
-//   3. recognize — live recognition, confirmation, TTS output
+// Screens:
+//   1. setup      — enter / edit the vocabulary (words + output phrases)
+//   2. train      — record samples of each spoken prompt
+//   3. recognize  — live recognition, confirmation, correction, TTS output
+//   4. add-word   — on-the-fly single-word addition reachable from recognize
+//
+// Key improvements over v1:
+//   • Vocabulary is unlimited (stored as a JSON array in IndexedDB meta,
+//     no hard-coded cap).  The setup screen shows 20 rows by default and
+//     grows dynamically.
+//   • Training samples raised to 8 per word (better accuracy).
+//   • "No" on a wrong match now offers a word picker so the utterance is
+//     saved against the CORRECT word rather than discarded — every
+//     recording becomes training data.
+//   • "Add Word" button on the recognize screen opens a mini training flow
+//     (type a word → type the output phrase → record 8 samples) without
+//     leaving the app.
+//   • Inline guidance text on every screen explains the input/output model
+//     so it's clear that spoken prompt and spoken output are separate.
+//   • Tooltip titles on every interactive element.
+//   • DB version bumped to 2; migration preserves all v1 audio data.
+//
+// NOTE on negative-example training:
+//   Collecting explicit "this is NOT word X" samples and using them to
+//   raise per-word rejection thresholds is theoretically attractive but
+//   requires many rejection examples before it helps and can hurt accuracy
+//   with sparse data.  The more effective path for this dataset size is
+//   simply more correctly-labelled positive examples, which the corrected-
+//   assignment flow provides.
 // ================================================================
 
 
 // ── Constants ────────────────────────────────────────────────────
 
-const SAMPLE_RATE     = 16000;  // Hz — enough for speech
-const N_MFCC          = 13;     // number of cepstral coefficients
-const FRAME_SIZE      = 512;    // FFT window size (~32ms at 16kHz)
-const HOP_SIZE        = 160;    // hop between frames (~10ms)
-const RECORD_MS       = 12000;  // ms of audio to capture per utterance
-const COUNTDOWN_SEC   = 3;      // seconds of countdown before recording starts
-const TRAIN_SAMPLES   = 5;      // recordings collected per word
-const SILENCE_THRESH  = 0.015;  // RMS below this is treated as silence
-const DB_NAME         = "vocalink";
-const DB_VERSION      = 1;
+const SAMPLE_RATE    = 16000;
+const N_MFCC         = 13;
+const FRAME_SIZE     = 512;
+const HOP_SIZE       = 160;
+const RECORD_MS      = 10000;   // 10 s max recording window
+const COUNTDOWN_SEC  = 3;
+const TRAIN_SAMPLES  = 8;       // raised from 5 — meaningfully improves DTW accuracy
+const SILENCE_THRESH = 0.015;
+const DB_NAME        = "vocalink";
+const DB_VERSION     = 2;       // bumped; onupgradeneeded handles migration
 
 
 // ── Global state ─────────────────────────────────────────────────
 
-let words         = [];     // the vocabulary list, e.g. ["yes","no",...]
-let db            = null;   // IndexedDB handle
-let references    = {};     // { wordIndex: [mfcc_matrix, ...] }
+let words         = [];   // [{ prompt: "bathroom", output: "Hello, I would like to use…" }, …]
+let db            = null;
+let references    = {};   // { wordIndex: [mfcc_matrix, …] }
 let audioCtx      = null;
 let mediaStream   = null;
 let analyserNode  = null;
 let meterRAF      = null;
-
-// Active MediaRecorder — set while recording so stop buttons can reach it
 let activeRecorder = null;
 
 
-// ── IndexedDB helpers ─────────────────────────────────────────────
-// We store raw Float32Array audio blobs per word, per sample index.
-// Key: `${wordIndex}-${sampleIndex}`, value: Float32Array
+// ── IndexedDB ────────────────────────────────────────────────────
+// audio store  key: `${wordIndex}-${sampleIndex}`  value: Float32Array
+// meta  store  key: "words"                        value: JSON string
 
 function openDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
       const d = e.target.result;
-      if (!d.objectStoreNames.contains("audio"))
-        d.createObjectStore("audio");
-      if (!d.objectStoreNames.contains("meta"))
-        d.createObjectStore("meta");
+      if (!d.objectStoreNames.contains("audio")) d.createObjectStore("audio");
+      if (!d.objectStoreNames.contains("meta"))  d.createObjectStore("meta");
+      // v1 → v2 migration: words were stored as a plain string array.
+      // We leave audio keys unchanged; loadWords() handles the shape upgrade.
     };
-    req.onsuccess  = (e) => resolve(e.target.result);
-    req.onerror    = (e) => reject(e.target.error);
+    req.onsuccess = (e) => resolve(e.target.result);
+    req.onerror   = (e) => reject(e.target.error);
   });
 }
 
@@ -89,6 +112,15 @@ function dbGetAllKeys(store) {
   });
 }
 
+function dbDelete(store, key) {
+  return new Promise((resolve, reject) => {
+    const tx  = db.transaction(store, "readwrite");
+    const req = tx.objectStore(store).delete(key);
+    req.onsuccess = () => resolve();
+    req.onerror   = (e) => reject(e.target.error);
+  });
+}
+
 async function saveWords(list) {
   words = list;
   await dbPut("meta", "words", JSON.stringify(list));
@@ -96,8 +128,15 @@ async function saveWords(list) {
 
 async function loadWords() {
   const raw = await dbGet("meta", "words");
-  words = raw ? JSON.parse(raw) : [];
-  return words;
+  if (!raw) { words = []; return; }
+  const parsed = JSON.parse(raw);
+  // v1 format was a plain string array — upgrade in place
+  if (parsed.length > 0 && typeof parsed[0] === "string") {
+    words = parsed.map(p => ({ prompt: p, output: p }));
+    await saveWords(words);   // persist upgraded format
+  } else {
+    words = parsed;
+  }
 }
 
 async function saveAudio(wordIndex, sampleIndex, float32) {
@@ -105,8 +144,7 @@ async function saveAudio(wordIndex, sampleIndex, float32) {
 }
 
 async function loadAllReferences() {
-  // Returns { wordIndex: [mfcc, mfcc, ...], ... }
-  const keys = await dbGetAllKeys("audio");
+  const keys   = await dbGetAllKeys("audio");
   const result = {};
   for (const key of keys) {
     const [wi] = key.split("-").map(Number);
@@ -123,30 +161,25 @@ async function countSamplesFor(wordIndex) {
   return keys.filter(k => k.startsWith(`${wordIndex}-`)).length;
 }
 
+async function deleteAllAudioFor(wordIndex) {
+  const keys = await dbGetAllKeys("audio");
+  for (const key of keys.filter(k => k.startsWith(`${wordIndex}-`))) {
+    await dbDelete("audio", key);
+  }
+}
+
 
 // ── Audio recording ───────────────────────────────────────────────
-// We use MediaRecorder to capture audio, then decode it via
-// OfflineAudioContext to get a Float32Array at our target sample rate.
-//
-// The recorder is exposed via `activeRecorder` so that stop buttons
-// on both screens can call stopRecording() to end early.
 
 async function ensureMic() {
   if (mediaStream) return;
   mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
 }
 
-// Call this from any Stop button to immediately end the current recording.
 function stopRecording() {
-  if (activeRecorder && activeRecorder.state === "recording") {
-    activeRecorder.stop();
-  }
+  if (activeRecorder && activeRecorder.state === "recording") activeRecorder.stop();
 }
 
-// Countdown before recording starts.
-// statusFn(text, color) — call with the screen's own status setter.
-// Returns a Promise that resolves when the countdown finishes,
-// or rejects if the user somehow navigates away (future-proofing).
 function runCountdown(statusFn) {
   return new Promise((resolve) => {
     let remaining = COUNTDOWN_SEC;
@@ -164,51 +197,41 @@ function runCountdown(statusFn) {
 }
 
 function recordAudio(durationMs) {
-  // Returns a Promise that resolves to Float32Array of PCM samples.
-  // Resolves early if stopRecording() is called before durationMs elapses.
   return new Promise(async (resolve, reject) => {
     await ensureMic();
-
     const chunks = [];
     const rec    = new MediaRecorder(mediaStream);
     activeRecorder = rec;
 
-    // Auto-stop timer — cancelled if the user stops manually first
-    const autoStop = setTimeout(() => {
-      if (rec.state === "recording") rec.stop();
-    }, durationMs);
+    const autoStop = setTimeout(() => { if (rec.state === "recording") rec.stop(); }, durationMs);
 
     rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
     rec.onstop = async () => {
       clearTimeout(autoStop);
       activeRecorder = null;
       try {
-        const blob   = new Blob(chunks, { type: rec.mimeType });
-        const buf    = await blob.arrayBuffer();
-        // Decode at native rate first, then resample
-        const tmpCtx = new OfflineAudioContext(1, 1, 44100);
+        const blob    = new Blob(chunks, { type: rec.mimeType });
+        const buf     = await blob.arrayBuffer();
+        const tmpCtx  = new OfflineAudioContext(1, 1, 44100);
         const decoded = await tmpCtx.decodeAudioData(buf);
-        const pcm    = resampleTo16k(decoded);
-        resolve(pcm);
+        resolve(resampleTo16k(decoded));
       } catch (err) { reject(err); }
     };
-
     rec.start();
   });
 }
 
 function resampleTo16k(audioBuffer) {
-  // Downsample from the browser's native rate to SAMPLE_RATE.
   const src     = audioBuffer.getChannelData(0);
   const srcRate = audioBuffer.sampleRate;
   if (srcRate === SAMPLE_RATE) return src;
-  const ratio   = srcRate / SAMPLE_RATE;
-  const outLen  = Math.floor(src.length / ratio);
-  const out     = new Float32Array(outLen);
+  const ratio  = srcRate / SAMPLE_RATE;
+  const outLen = Math.floor(src.length / ratio);
+  const out    = new Float32Array(outLen);
   for (let i = 0; i < outLen; i++) {
-    const j = i * ratio;
+    const j  = i * ratio;
     const lo = Math.floor(j), hi = Math.min(lo + 1, src.length - 1);
-    out[i]  = src[lo] + (src[hi] - src[lo]) * (j - lo);
+    out[i]   = src[lo] + (src[hi] - src[lo]) * (j - lo);
   }
   return out;
 }
@@ -217,12 +240,11 @@ function resampleTo16k(audioBuffer) {
 // ── Live level meter ──────────────────────────────────────────────
 
 function setMeterBars(pct) {
-  // Update whichever meter bars exist on the current screen
   const w = pct + "%";
-  const a = document.getElementById("meter-bar");
-  const b = document.getElementById("train-meter-bar");
-  if (a) a.style.width = w;
-  if (b) b.style.width = w;
+  ["meter-bar", "train-meter-bar", "addword-meter-bar"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.width = w;
+  });
 }
 
 function startMeter() {
@@ -232,17 +254,12 @@ function startMeter() {
   analyserNode = audioCtx.createAnalyser();
   analyserNode.fftSize = 256;
   source.connect(analyserNode);
-
   const buf = new Uint8Array(analyserNode.frequencyBinCount);
   function tick() {
     analyserNode.getByteTimeDomainData(buf);
     let sum = 0;
-    for (let i = 0; i < buf.length; i++) {
-      const v = (buf[i] - 128) / 128;
-      sum += v * v;
-    }
-    const rms = Math.sqrt(sum / buf.length);
-    setMeterBars(Math.min(rms * 400, 100));
+    for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+    setMeterBars(Math.min(Math.sqrt(sum / buf.length) * 400, 100));
     meterRAF = requestAnimationFrame(tick);
   }
   tick();
@@ -255,66 +272,41 @@ function stopMeter() {
 
 
 // ── DSP: silence trimming ─────────────────────────────────────────
-// Crops leading and trailing frames below the RMS silence threshold.
-// This prevents the timing of when the user starts speaking from
-// affecting the MFCC — a major source of false mismatches.
 
 function trimSilence(samples) {
   const frameLen = 512;
   let start = 0, end = samples.length;
-
   for (let i = 0; i < samples.length - frameLen; i += frameLen) {
-    const rms = calcRMS(samples, i, frameLen);
-    if (rms > SILENCE_THRESH) { start = Math.max(0, i - frameLen); break; }
+    if (calcRMS(samples, i, frameLen) > SILENCE_THRESH) { start = Math.max(0, i - frameLen); break; }
   }
   for (let i = samples.length - frameLen; i > start; i -= frameLen) {
-    const rms = calcRMS(samples, i, frameLen);
-    if (rms > SILENCE_THRESH) { end = Math.min(samples.length, i + frameLen * 2); break; }
+    if (calcRMS(samples, i, frameLen) > SILENCE_THRESH) { end = Math.min(samples.length, i + frameLen * 2); break; }
   }
   return samples.slice(start, end);
 }
 
 function calcRMS(samples, offset, len) {
   let sum = 0;
-  for (let i = 0; i < len && offset + i < samples.length; i++)
-    sum += samples[offset + i] ** 2;
+  for (let i = 0; i < len && offset + i < samples.length; i++) sum += samples[offset + i] ** 2;
   return Math.sqrt(sum / len);
 }
 
 
 // ── DSP: MFCC extraction ──────────────────────────────────────────
-//
-// Pipeline per frame:
-//   1. Pre-emphasis  — boosts high frequencies (compensates mic roll-off)
-//   2. Hamming window — reduces spectral leakage at frame edges
-//   3. FFT power spectrum
-//   4. Mel filterbank — maps linear frequency to perceptual mel scale
-//   5. Log compression — models ear's logarithmic loudness perception
-//   6. DCT — decorrelates filterbank energies into cepstral coefficients
-//
-// Output: Float32Array of shape [numFrames * N_MFCC], row-major.
-// We return it as a 2D array (array of Float32Array, one per frame)
-// for readability in the DTW step.
 
-const N_FILTERS = 26;
-const MEL_LOW   = 0;       // Hz
-const MEL_HIGH  = 8000;    // Hz (Nyquist at 16kHz)
-
-// Build Mel filterbank once (it's constant for given params)
+const N_FILTERS  = 26;
+const MEL_LOW    = 0;
+const MEL_HIGH   = 8000;
 const MEL_FILTERS = buildMelFilters();
 
 function hz2mel(hz) { return 2595 * Math.log10(1 + hz / 700); }
 function mel2hz(m)  { return 700 * (10 ** (m / 2595) - 1); }
 
 function buildMelFilters() {
-  const melLow  = hz2mel(MEL_LOW);
-  const melHigh = hz2mel(MEL_HIGH);
+  const melLow  = hz2mel(MEL_LOW), melHigh = hz2mel(MEL_HIGH);
   const points  = N_FILTERS + 2;
-  const melPts  = Array.from({ length: points }, (_, i) =>
-    melLow + (melHigh - melLow) * i / (points - 1));
-  const hzPts   = melPts.map(mel2hz);
-  const binPts  = hzPts.map(hz => Math.floor((FRAME_SIZE + 1) * hz / SAMPLE_RATE));
-
+  const melPts  = Array.from({ length: points }, (_, i) => melLow + (melHigh - melLow) * i / (points - 1));
+  const binPts  = melPts.map(m => Math.floor((FRAME_SIZE + 1) * mel2hz(m) / SAMPLE_RATE));
   const filters = [];
   for (let m = 1; m <= N_FILTERS; m++) {
     const filt = new Float32Array(FRAME_SIZE / 2 + 1);
@@ -327,21 +319,15 @@ function buildMelFilters() {
   return filters;
 }
 
-// Minimal real-valued FFT (Cooley-Tukey, power-of-2 only)
 function fft(re, im) {
   const n = re.length;
-  // Bit-reversal
   let j = 0;
   for (let i = 1; i < n; i++) {
     let bit = n >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
     j ^= bit;
-    if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
-    }
+    if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
   }
-  // Butterfly
   for (let len = 2; len <= n; len <<= 1) {
     const ang = (-2 * Math.PI) / len;
     const wRe = Math.cos(ang), wIm = Math.sin(ang);
@@ -351,85 +337,54 @@ function fft(re, im) {
         const uRe = re[i + k], uIm = im[i + k];
         const vRe = re[i + k + len / 2] * curRe - im[i + k + len / 2] * curIm;
         const vIm = re[i + k + len / 2] * curIm + im[i + k + len / 2] * curRe;
-        re[i + k]           = uRe + vRe;
-        im[i + k]           = uIm + vIm;
-        re[i + k + len / 2] = uRe - vRe;
-        im[i + k + len / 2] = uIm - vIm;
+        re[i + k] = uRe + vRe; im[i + k] = uIm + vIm;
+        re[i + k + len / 2] = uRe - vRe; im[i + k + len / 2] = uIm - vIm;
         const tmpRe = curRe * wRe - curIm * wIm;
-        curIm = curRe * wIm + curIm * wRe;
-        curRe = tmpRe;
+        curIm = curRe * wIm + curIm * wRe; curRe = tmpRe;
       }
     }
   }
 }
 
-// Discrete cosine transform (DCT-II) — produces cepstral coefficients
 function dct(x, numCoeffs) {
-  const n   = x.length;
-  const out = new Float32Array(numCoeffs);
+  const n = x.length, out = new Float32Array(numCoeffs);
   for (let k = 0; k < numCoeffs; k++) {
     let sum = 0;
-    for (let n_ = 0; n_ < n; n_++)
-      sum += x[n_] * Math.cos(Math.PI * k * (n_ + 0.5) / n);
+    for (let n_ = 0; n_ < n; n_++) sum += x[n_] * Math.cos(Math.PI * k * (n_ + 0.5) / n);
     out[k] = sum;
   }
   return out;
 }
 
-// Hamming window
-function hamming(n) {
-  return Float32Array.from({ length: n }, (_, i) => 0.54 - 0.46 * Math.cos(2 * Math.PI * i / (n - 1)));
-}
-const HAMMING_WIN = hamming(FRAME_SIZE);
+const HAMMING_WIN = Float32Array.from(
+  { length: FRAME_SIZE }, (_, i) => 0.54 - 0.46 * Math.cos(2 * Math.PI * i / (FRAME_SIZE - 1))
+);
 
 function extractMFCC(samples) {
-  // Pre-emphasis: y[t] = x[t] - 0.97 * x[t-1]
   const pre = new Float32Array(samples.length);
   pre[0] = samples[0];
-  for (let i = 1; i < samples.length; i++)
-    pre[i] = samples[i] - 0.97 * samples[i - 1];
+  for (let i = 1; i < samples.length; i++) pre[i] = samples[i] - 0.97 * samples[i - 1];
 
   const frames = [];
   for (let start = 0; start + FRAME_SIZE <= pre.length; start += HOP_SIZE) {
-    // Windowed frame
-    const re = new Float32Array(FRAME_SIZE);
-    const im = new Float32Array(FRAME_SIZE);
-    for (let i = 0; i < FRAME_SIZE; i++)
-      re[i] = pre[start + i] * HAMMING_WIN[i];
-
+    const re = new Float32Array(FRAME_SIZE), im = new Float32Array(FRAME_SIZE);
+    for (let i = 0; i < FRAME_SIZE; i++) re[i] = pre[start + i] * HAMMING_WIN[i];
     fft(re, im);
-
-    // Power spectrum (positive frequencies only)
-    const nBins  = FRAME_SIZE / 2 + 1;
-    const power  = new Float32Array(nBins);
-    for (let i = 0; i < nBins; i++)
-      power[i] = (re[i] ** 2 + im[i] ** 2) / FRAME_SIZE;
-
-    // Apply Mel filterbank + log
+    const nBins = FRAME_SIZE / 2 + 1;
+    const power = new Float32Array(nBins);
+    for (let i = 0; i < nBins; i++) power[i] = (re[i] ** 2 + im[i] ** 2) / FRAME_SIZE;
     const melEnergies = MEL_FILTERS.map(filt => {
       let e = 0;
       for (let k = 0; k < nBins; k++) e += filt[k] * power[k];
       return Math.log(Math.max(e, 1e-10));
     });
-
-    // DCT to get N_MFCC coefficients
-    const coeffs = dct(melEnergies, N_MFCC);
-    frames.push(coeffs);
+    frames.push(dct(melEnergies, N_MFCC));
   }
-
-  return frames; // array of Float32Array(N_MFCC), one per time frame
+  return frames;
 }
 
 
 // ── DTW matching ──────────────────────────────────────────────────
-//
-// Dynamic Time Warping finds the optimal alignment between two
-// sequences that may differ in length (because people speak at
-// different speeds each time).
-//
-// We operate on full N_MFCC-dimensional vectors per frame, using
-// Euclidean distance in coefficient space — more accurate than the
-// per-channel approach in the prior Python version.
 
 function euclidean(a, b) {
   let sum = 0;
@@ -439,10 +394,8 @@ function euclidean(a, b) {
 
 function dtw(seq1, seq2) {
   const n = seq1.length, m = seq2.length;
-  // Use a flat array for the DP table (faster than nested arrays)
   const cost = new Float32Array((n + 1) * (m + 1)).fill(Infinity);
   cost[0] = 0;
-
   for (let i = 1; i <= n; i++) {
     for (let j = 1; j <= m; j++) {
       const d    = euclidean(seq1[i - 1], seq2[j - 1]);
@@ -454,95 +407,60 @@ function dtw(seq1, seq2) {
       cost[i * (m + 1) + j] = d + prev;
     }
   }
-  // Normalize by path length to make scores comparable across word lengths
   return cost[n * (m + 1) + m] / (n + m);
 }
 
 function bestMatch(queryMFCC, refs) {
-  // refs: { wordIndex: [mfcc_matrix, ...] }
-  // Returns { index, distance, secondBestDistance }
   let best = { index: -1, distance: Infinity };
   let secondBest = Infinity;
-
   for (const [wi, refList] of Object.entries(refs)) {
     const idx = Number(wi);
-    let totalDist = 0;
-    for (const ref of refList) totalDist += dtw(queryMFCC, ref);
-    const avgDist = totalDist / refList.length;
-
-    if (avgDist < best.distance) {
-      secondBest       = best.distance;
-      best             = { index: idx, distance: avgDist };
-    } else if (avgDist < secondBest) {
-      secondBest = avgDist;
-    }
+    let total = 0;
+    for (const ref of refList) total += dtw(queryMFCC, ref);
+    const avg = total / refList.length;
+    if (avg < best.distance) { secondBest = best.distance; best = { index: idx, distance: avg }; }
+    else if (avg < secondBest) { secondBest = avg; }
   }
-
-  // Confidence: how much better the best is vs the runner-up.
-  // A ratio near 1.0 means two words were nearly equally close — uncertain.
-  // We invert and scale to a 0–100% range for display.
   const margin     = secondBest === Infinity ? 1 : (secondBest - best.distance) / secondBest;
   const confidence = Math.min(Math.round(margin * 200), 100);
-
   return { ...best, confidence };
 }
 
 
 // ── Text-to-speech ────────────────────────────────────────────────
-//
-// iOS Safari requires speechSynthesis.speak() to be called
-// synchronously inside a user-gesture handler. Any await before it
-// breaks that requirement and iOS silently refuses to speak.
-//
-// Fix has two parts:
-//   1. unlockSpeech() — fires a silent utterance on the very first
-//      button tap, while we're still inside the gesture. This warms
-//      up the audio session so later calls work even after awaits.
-//   2. speak() — cancels any queued utterance first (iOS bug where
-//      the queue gets stuck), waits a tick, then speaks.
 
 let _speechUnlocked = false;
 
 function unlockSpeech() {
   if (_speechUnlocked) return;
   _speechUnlocked = true;
-  const silent = new SpeechSynthesisUtterance(" ");
-  silent.volume = 0;
-  silent.rate   = 1;
-  speechSynthesis.speak(silent);
+  const s = new SpeechSynthesisUtterance(" ");
+  s.volume = 0; s.rate = 1;
+  speechSynthesis.speak(s);
 }
 
 function speak(text) {
-  // Cancel anything stuck in the queue (common iOS glitch)
   speechSynthesis.cancel();
   setTimeout(() => {
-    const utt  = new SpeechSynthesisUtterance(text);
-    utt.rate   = 0.7;   // slightly slower — easier to hear on iPad speakers
-    utt.volume = 1.0;
-    // Pick the best available local voice for English
+    const utt = new SpeechSynthesisUtterance(text);
+    utt.rate = 0.7; utt.volume = 1.0;
     const voices = speechSynthesis.getVoices();
     const local  = voices.find(v => v.localService && v.lang.startsWith("en"));
     if (local) utt.voice = local;
     speechSynthesis.speak(utt);
-  }, 100);  // small delay lets cancel() fully flush before speaking
+  }, 100);
 }
 
 
-// ── Recording progress bar ────────────────────────────────────────
-// Animates a thin bar from 0 → 100% over durationMs.
-// barId must match an element in the DOM.
-// Stopped early (via Stop button) by stopProgressBar().
+// ── Progress bar ──────────────────────────────────────────────────
 
-let _progressRAF  = null;
-let _progressStart = null;
+let _progressRAF = null, _progressStart = null;
 
 function startProgressBar(barId, durationMs) {
   const el = document.getElementById(barId);
   if (!el) return;
   el.style.width = "0%";
-  el.style.transition = "none";
   _progressStart = performance.now();
-
   function tick(now) {
     const pct = Math.min((now - _progressStart) / durationMs * 100, 100);
     el.style.width = pct + "%";
@@ -568,52 +486,100 @@ function showScreen(id) {
 
 function setStatus(text, color) {
   const el = document.getElementById("status-text");
+  if (!el) return;
   el.textContent = text;
   el.style.color = color || "var(--text-dim)";
 }
 
 function setTrainStatus(text, color) {
   const el = document.getElementById("train-status");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = color || "var(--text-dim)";
+}
+
+function setAddWordStatus(text, color) {
+  const el = document.getElementById("addword-status");
+  if (!el) return;
   el.textContent = text;
   el.style.color = color || "var(--text-dim)";
 }
 
 
 // ── Setup screen ──────────────────────────────────────────────────
+// Vocabulary is unlimited: we show all existing entries plus one blank row.
+// Users can grow it as large as they want — IndexedDB is the only limit.
 
 function buildSetupInputs() {
   const grid = document.getElementById("word-input-grid");
   grid.innerHTML = "";
-  for (let i = 0; i < 20; i++) {
-    const row  = document.createElement("div");
-    row.className = "word-num";
-    const lbl  = document.createElement("span");
-    lbl.className = "num-label";
-    lbl.textContent = i + 1;
-    const inp  = document.createElement("input");
-    inp.type  = "text";
-    inp.id    = `word-input-${i}`;
-    inp.placeholder = `Word ${i + 1}`;
-    inp.autocapitalize = "none";
-    inp.autocorrect    = "off";
-    inp.spellcheck     = false;
-    if (words[i]) inp.value = words[i];
-    row.appendChild(lbl);
-    row.appendChild(inp);
-    grid.appendChild(row);
+
+  const count = Math.max(words.length + 1, 20);   // always show at least 20 rows
+  for (let i = 0; i < count; i++) {
+    grid.appendChild(makeSetupRow(i));
   }
+
+  // "Add another row" button at the bottom
+  const addBtn = document.createElement("button");
+  addBtn.className = "btn-small inactive-tab";
+  addBtn.style.marginTop = "8px";
+  addBtn.textContent = "+ Add another row";
+  addBtn.title = "Add one more word slot to the list below";
+  addBtn.onclick = () => {
+    const idx = grid.querySelectorAll(".word-row").length;
+    grid.insertBefore(makeSetupRow(idx), addBtn);
+  };
+  grid.appendChild(addBtn);
+}
+
+function makeSetupRow(i) {
+  const row = document.createElement("div");
+  row.className = "word-row";
+
+  const num = document.createElement("span");
+  num.className = "num-label";
+  num.textContent = i + 1;
+
+  const promptInp = document.createElement("input");
+  promptInp.type = "text";
+  promptInp.id   = `prompt-input-${i}`;
+  promptInp.placeholder = "Spoken prompt";
+  promptInp.title = "The word or phrase you will speak aloud to trigger output";
+  promptInp.autocapitalize = "none";
+  promptInp.autocorrect    = "off";
+  promptInp.spellcheck     = false;
+  if (words[i]) promptInp.value = words[i].prompt;
+
+  const arrow = document.createElement("span");
+  arrow.className = "arrow-label";
+  arrow.textContent = "→";
+  arrow.title = "The app speaks this phrase when it recognises the prompt on the left";
+
+  const outputInp = document.createElement("input");
+  outputInp.type = "text";
+  outputInp.id   = `output-input-${i}`;
+  outputInp.placeholder = "What the app will say";
+  outputInp.title = "The full phrase the app will speak aloud when it matches this prompt";
+  outputInp.autocorrect = "off";
+  outputInp.spellcheck  = false;
+  if (words[i]) outputInp.value = words[i].output;
+
+  row.appendChild(num);
+  row.appendChild(promptInp);
+  row.appendChild(arrow);
+  row.appendChild(outputInp);
+  return row;
 }
 
 async function saveSetup() {
+  const rows = document.getElementById("word-input-grid").querySelectorAll(".word-row");
   const list = [];
-  for (let i = 0; i < 20; i++) {
-    const v = document.getElementById(`word-input-${i}`).value.trim();
-    if (v) list.push(v);
-  }
-  if (list.length < 2) {
-    alert("Please enter at least 2 words.");
-    return;
-  }
+  rows.forEach((_, i) => {
+    const p = (document.getElementById(`prompt-input-${i}`)?.value || "").trim();
+    const o = (document.getElementById(`output-input-${i}`)?.value || "").trim();
+    if (p) list.push({ prompt: p, output: o || p });
+  });
+  if (list.length < 1) { alert("Please enter at least one word."); return; }
   await saveWords(list);
   document.getElementById("main-tabs").style.display = "flex";
   buildTrainingScreen();
@@ -623,21 +589,33 @@ async function saveSetup() {
 
 // ── Training screen ───────────────────────────────────────────────
 
-let currentTrainWord = 0;
+let currentTrainWord   = 0;
 let currentTrainSample = 0;
 
 function buildTrainingScreen() {
   const grid = document.getElementById("train-word-grid");
   grid.innerHTML = "";
-  words.forEach((word, i) => {
+  words.forEach((w, i) => {
     const tile = document.createElement("div");
     tile.className = "word-tile";
     tile.id = `train-tile-${i}`;
-    tile.textContent = word;
+    tile.title = `Tap to record samples for "${w.prompt}" → will speak: "${w.output}"`;
+
+    const label = document.createElement("span");
+    label.className = "tile-prompt";
+    label.textContent = w.prompt;
+
+    const output = document.createElement("span");
+    output.className = "tile-output";
+    output.textContent = w.output !== w.prompt ? `→ ${w.output}` : "";
+
     const badge = document.createElement("span");
     badge.className = "badge";
     badge.id = `train-badge-${i}`;
-    badge.textContent = "0 / 5";
+    badge.textContent = `0 / ${TRAIN_SAMPLES}`;
+
+    tile.appendChild(label);
+    if (w.output !== w.prompt) tile.appendChild(output);
     tile.appendChild(badge);
     tile.onclick = () => startTrainingWord(i);
     grid.appendChild(tile);
@@ -651,35 +629,27 @@ async function updateTrainTiles() {
     const badge = document.getElementById(`train-badge-${i}`);
     const tile  = document.getElementById(`train-tile-${i}`);
     if (badge) badge.textContent = `${count} / ${TRAIN_SAMPLES}`;
-    if (tile) {
-      if (count >= TRAIN_SAMPLES) tile.classList.add("trained");
-      else tile.classList.remove("trained");
-    }
+    if (tile) tile.classList.toggle("trained", count >= TRAIN_SAMPLES);
   }
 }
 
 async function startTrainingWord(wordIndex) {
   currentTrainWord   = wordIndex;
-  const existing = await countSamplesFor(wordIndex);
+  const existing     = await countSamplesFor(wordIndex);
   currentTrainSample = existing;
 
   if (currentTrainSample >= TRAIN_SAMPLES) {
-    // Allow re-training: delete existing samples and start fresh
-    const keys = await dbGetAllKeys("audio");
-    for (const key of keys.filter(k => k.startsWith(`${wordIndex}-`))) {
-      await new Promise((res, rej) => {
-        const tx = db.transaction("audio", "readwrite");
-        tx.objectStore("audio").delete(key).onsuccess = res;
-      });
-    }
+    if (!confirm(`"${words[wordIndex].prompt}" already has ${TRAIN_SAMPLES} samples. Re-train from scratch?`)) return;
+    await deleteAllAudioFor(wordIndex);
     currentTrainSample = 0;
   }
 
+  const w = words[wordIndex];
+  document.getElementById("train-word-label").textContent   = `"${w.prompt}"`;
+  document.getElementById("train-output-label").textContent = `Will speak: "${w.output}"`;
   document.getElementById("train-panel").style.display = "block";
-  document.getElementById("train-word-label").textContent =
-    `"${words[wordIndex]}"`;
   updateDots();
-  setTrainStatus("Press Record, then say the word.");
+  setTrainStatus("Press Record, then say the prompt word or phrase.");
   setTrainRecordingState("idle");
 }
 
@@ -688,70 +658,50 @@ function updateDots() {
   dotsEl.innerHTML = "";
   for (let i = 0; i < TRAIN_SAMPLES; i++) {
     const dot = document.createElement("div");
-    dot.className = "dot" +
-      (i < currentTrainSample ? " filled" : "") +
-      (i === currentTrainSample ? " current" : "");
+    dot.className = "dot"
+      + (i < currentTrainSample ? " filled" : "")
+      + (i === currentTrainSample ? " current" : "");
     dotsEl.appendChild(dot);
   }
 }
 
-// Toggle the training panel between idle and recording states.
-// mode: "idle" | "countdown" | "recording"
 function setTrainRecordingState(mode) {
-  const btnRecord = document.getElementById("btn-train-record");
-  const btnStop   = document.getElementById("btn-train-stop");
+  const btnRec  = document.getElementById("btn-train-record");
+  const btnStop = document.getElementById("btn-train-stop");
   if (mode === "idle") {
-    btnRecord.disabled    = false;
-    btnRecord.style.display = "flex";
-    btnStop.disabled      = true;
-    btnStop.style.display = "none";
+    btnRec.disabled = false; btnRec.style.display = "flex";
+    btnStop.disabled = true; btnStop.style.display = "none";
   } else if (mode === "countdown") {
-    btnRecord.disabled    = true;
-    btnRecord.style.display = "flex";   // still visible but dimmed
+    btnRec.disabled = true; btnRec.style.display = "flex";
     btnStop.style.display = "none";
-  } else { // "recording"
-    btnRecord.disabled    = true;
-    btnRecord.style.display = "none";
-    btnStop.disabled      = false;
-    btnStop.style.display = "flex";
+  } else {
+    btnRec.disabled = true; btnRec.style.display = "none";
+    btnStop.disabled = false; btnStop.style.display = "flex";
   }
 }
 
 async function trainRecord() {
-  // Unlock iOS audio engine synchronously before any await
   unlockSpeech();
-
   setTrainRecordingState("countdown");
   await ensureMic();
-
-  // ── Countdown ──────────────────────────────────────────────
   await runCountdown(setTrainStatus);
 
-  // ── Recording + progress bar ───────────────────────────────
   setTrainRecordingState("recording");
-  setTrainStatus("Recording… say the word now", "var(--red)");
+  setTrainStatus("Recording… say the prompt now", "var(--red)");
   startMeter();
   startProgressBar("train-progress-bar", RECORD_MS);
 
   let audio;
-  try {
-    audio = await recordAudio(RECORD_MS);
-  } catch (e) {
+  try { audio = await recordAudio(RECORD_MS); }
+  catch (e) {
     setTrainStatus("Microphone error — check permissions.", "var(--red)");
-    stopMeter();
-    stopProgressBar("train-progress-bar");
-    setTrainRecordingState("idle");
+    stopMeter(); stopProgressBar("train-progress-bar"); setTrainRecordingState("idle");
     return;
   }
-  stopMeter();
-  stopProgressBar("train-progress-bar");
-  setTrainRecordingState("idle");
+  stopMeter(); stopProgressBar("train-progress-bar"); setTrainRecordingState("idle");
 
   const trimmed = trimSilence(audio);
-  if (trimmed.length < 800) {
-    setTrainStatus("Too quiet — try again.", "var(--amber)");
-    return;
-  }
+  if (trimmed.length < 800) { setTrainStatus("Too quiet — try again.", "var(--amber)"); return; }
 
   await saveAudio(currentTrainWord, currentTrainSample, trimmed);
   currentTrainSample++;
@@ -764,7 +714,7 @@ async function trainRecord() {
     references = await loadAllReferences();
   } else {
     setTrainStatus(
-      `Sample ${currentTrainSample} of ${TRAIN_SAMPLES} saved. Press Record for the next one.`,
+      `Sample ${currentTrainSample} of ${TRAIN_SAMPLES} saved. Press Record for the next.`,
       "var(--green)"
     );
   }
@@ -773,73 +723,52 @@ async function trainRecord() {
 
 // ── Recognition screen ────────────────────────────────────────────
 
-let pendingMatch = null;   // { index, confidence } while awaiting confirm
-let _lastAudio   = null;   // cache of last recorded trimmed audio, for confirm-save
+let pendingMatch = null;
+let _lastAudio   = null;
 
-async function getLastAudio() { return _lastAudio; }
-
-// Toggle the Speak button between idle / countdown / recording states
 function setSpeakRecordingState(mode) {
   const btn     = document.getElementById("btn-speak");
   const btnStop = document.getElementById("btn-speak-stop");
   if (mode === "idle") {
-    btn.classList.remove("recording");
-    btn.disabled      = false;
-    btn.style.display = "flex";
-    btnStop.disabled  = true;
-    btnStop.style.display = "none";
+    btn.classList.remove("recording"); btn.disabled = false; btn.style.display = "flex";
+    btnStop.disabled = true; btnStop.style.display = "none";
   } else if (mode === "countdown") {
-    btn.classList.remove("recording");
-    btn.disabled      = true;
-    btn.style.display = "flex";         // visible but dimmed during countdown
+    btn.classList.remove("recording"); btn.disabled = true; btn.style.display = "flex";
     btnStop.style.display = "none";
-  } else { // "recording"
-    btn.classList.add("recording");
-    btn.disabled      = true;
-    btn.style.display = "none";
-    btnStop.disabled  = false;
-    btnStop.style.display = "flex";
+  } else {
+    btn.classList.add("recording"); btn.disabled = true; btn.style.display = "none";
+    btnStop.disabled = false; btnStop.style.display = "flex";
   }
 }
 
-window.startRecognition = async function() {
-  // Unlock iOS audio engine synchronously before any await
+window.startRecognition = async function () {
   unlockSpeech();
-
-  const trained = Object.keys(references).length;
-  if (trained === 0) {
-    setStatus("No words trained yet. Go to Training first.", "var(--amber)");
+  if (Object.keys(references).length === 0) {
+    setStatus("No words trained yet — go to Training first.", "var(--amber)");
     return;
   }
 
   setSpeakRecordingState("countdown");
-  document.getElementById("confirm-row").style.display = "none";
-  document.getElementById("result-word").textContent = "…";
+  document.getElementById("confirm-row").style.display   = "none";
+  document.getElementById("correct-row").style.display   = "none";
+  document.getElementById("result-word").textContent     = "…";
   document.getElementById("result-confidence").textContent = "";
   await ensureMic();
-
-  // ── Countdown ──────────────────────────────────────────────
   await runCountdown(setStatus);
 
-  // ── Recording + progress bar ───────────────────────────────
   setSpeakRecordingState("recording");
-  setStatus("Recording… say a word now", "var(--red)");
+  setStatus("Recording… say a prompt now", "var(--red)");
   startMeter();
   startProgressBar("speak-progress-bar", RECORD_MS);
 
   let audio;
-  try {
-    audio = await recordAudio(RECORD_MS);
-  } catch (e) {
+  try { audio = await recordAudio(RECORD_MS); }
+  catch (e) {
     setStatus("Microphone error.", "var(--red)");
-    setSpeakRecordingState("idle");
-    stopMeter();
-    stopProgressBar("speak-progress-bar");
+    setSpeakRecordingState("idle"); stopMeter(); stopProgressBar("speak-progress-bar");
     return;
   }
-  stopMeter();
-  stopProgressBar("speak-progress-bar");
-  setSpeakRecordingState("idle");
+  stopMeter(); stopProgressBar("speak-progress-bar"); setSpeakRecordingState("idle");
 
   const trimmed = trimSilence(audio);
   _lastAudio    = trimmed;
@@ -850,20 +779,13 @@ window.startRecognition = async function() {
     return;
   }
 
-  const query  = extractMFCC(trimmed);
-  const result = bestMatch(query, references);
+  const result = bestMatch(extractMFCC(trimmed), references);
+  if (result.index === -1) { setStatus("No match found.", "var(--amber)"); return; }
 
-  if (result.index === -1) {
-    setStatus("No match found.", "var(--amber)");
-    return;
-  }
-
-  const word = words[result.index];
-  document.getElementById("result-word").textContent = word;
-  document.getElementById("result-confidence").textContent =
-    `Confidence: ${result.confidence}%`;
+  const w = words[result.index];
+  document.getElementById("result-word").textContent       = w.output;
+  document.getElementById("result-confidence").textContent = `Confidence: ${result.confidence}%`;
   setStatus("Is this correct?");
-
   pendingMatch = result;
   document.getElementById("confirm-row").style.display = "grid";
 };
@@ -871,26 +793,180 @@ window.startRecognition = async function() {
 async function confirmYes() {
   if (!pendingMatch) return;
   document.getElementById("confirm-row").style.display = "none";
+  document.getElementById("correct-row").style.display = "none";
 
-  // Save confirmed sample — library grows over time, accuracy improves continuously
   const count = await countSamplesFor(pendingMatch.index);
-  const audio = await getLastAudio();
-  if (audio) await saveAudio(pendingMatch.index, count, audio);
-  references  = await loadAllReferences();
+  if (_lastAudio) await saveAudio(pendingMatch.index, count, _lastAudio);
+  references = await loadAllReferences();
 
-  const word = words[pendingMatch.index];
-  speak(word);
-  setStatus(`Speaking: "${word}"`, "var(--green)");
-  document.getElementById("result-word").textContent = word;
+  const w = words[pendingMatch.index];
+  speak(w.output);
+  setStatus(`Speaking: "${w.output}"`, "var(--green)");
+  document.getElementById("result-word").textContent = w.output;
   pendingMatch = null;
 }
 
+// "No" — show word picker so the utterance can be assigned to the right word
 function confirmNo() {
   document.getElementById("confirm-row").style.display = "none";
-  document.getElementById("result-word").textContent = "";
+  buildCorrectPicker();
+  document.getElementById("correct-row").style.display = "block";
+  setStatus("Which word was it? Tap to reassign.", "var(--amber)");
+}
+
+function buildCorrectPicker() {
+  const container = document.getElementById("correct-picker");
+  container.innerHTML = "";
+
+  words.forEach((w, i) => {
+    const btn = document.createElement("button");
+    btn.className = "word-chip";
+    btn.textContent = w.prompt;
+    btn.title = `Assign this recording to "${w.prompt}" → speaks: "${w.output}"`;
+    btn.onclick = () => assignCorrection(i);
+    container.appendChild(btn);
+  });
+
+  // "None / discard" option
+  const discardBtn = document.createElement("button");
+  discardBtn.className = "word-chip chip-discard";
+  discardBtn.textContent = "Discard";
+  discardBtn.title = "Discard this recording without saving it";
+  discardBtn.onclick = () => {
+    document.getElementById("correct-row").style.display = "none";
+    document.getElementById("result-word").textContent   = "";
+    document.getElementById("result-confidence").textContent = "";
+    setStatus("Recording discarded. Try again.", "var(--text-dim)");
+    pendingMatch = null;
+  };
+  container.appendChild(discardBtn);
+}
+
+async function assignCorrection(correctIndex) {
+  document.getElementById("correct-row").style.display   = "none";
+  document.getElementById("result-word").textContent     = "";
   document.getElementById("result-confidence").textContent = "";
-  setStatus("Try again.", "var(--amber)");
+
+  if (_lastAudio) {
+    const count = await countSamplesFor(correctIndex);
+    await saveAudio(correctIndex, count, _lastAudio);
+    references = await loadAllReferences();
+    const w = words[correctIndex];
+    setStatus(`Saved as "${w.prompt}". ${TRAIN_SAMPLES - Math.min(count + 1, TRAIN_SAMPLES)} more samples help accuracy.`, "var(--green)");
+  }
   pendingMatch = null;
+}
+
+
+// ── Add-Word screen (on-the-fly) ──────────────────────────────────
+// Reachable from the "Add Word" button on the recognize screen.
+// Saves a new word to the vocabulary, then goes straight to recording
+// its training samples before returning to recognize.
+
+let addWordIndex   = -1;
+let addWordSample  = 0;
+
+function showAddWordScreen() {
+  document.getElementById("addword-prompt-input").value = "";
+  document.getElementById("addword-output-input").value = "";
+  document.getElementById("addword-record-section").style.display = "none";
+  document.getElementById("addword-dots").innerHTML = "";
+  setAddWordStatus("Enter the spoken prompt and the phrase to speak aloud.");
+  showScreen("addword-screen");
+}
+
+async function addWordCommit() {
+  const prompt = document.getElementById("addword-prompt-input").value.trim();
+  const output = document.getElementById("addword-output-input").value.trim();
+  if (!prompt) { alert("Please enter a spoken prompt."); return; }
+
+  const newWord = { prompt, output: output || prompt };
+  addWordIndex  = words.length;
+  addWordSample = 0;
+
+  const newList = [...words, newWord];
+  await saveWords(newList);
+
+  document.getElementById("addword-word-label").textContent   = `"${newWord.prompt}"`;
+  document.getElementById("addword-output-label").textContent = `Will speak: "${newWord.output}"`;
+  document.getElementById("addword-record-section").style.display = "block";
+  document.getElementById("addword-prompt-input").disabled = true;
+  document.getElementById("addword-output-input").disabled = true;
+  document.getElementById("btn-addword-commit").style.display = "none";
+  updateAddWordDots();
+  setAddWordStatus(`Press Record and say "${newWord.prompt}".`);
+  setAddWordRecordingState("idle");
+}
+
+function updateAddWordDots() {
+  const el = document.getElementById("addword-dots");
+  el.innerHTML = "";
+  for (let i = 0; i < TRAIN_SAMPLES; i++) {
+    const dot = document.createElement("div");
+    dot.className = "dot"
+      + (i < addWordSample ? " filled" : "")
+      + (i === addWordSample ? " current" : "");
+    el.appendChild(dot);
+  }
+}
+
+function setAddWordRecordingState(mode) {
+  const btnRec  = document.getElementById("btn-addword-record");
+  const btnStop = document.getElementById("btn-addword-stop");
+  if (mode === "idle") {
+    btnRec.disabled = false; btnRec.style.display = "flex";
+    btnStop.disabled = true; btnStop.style.display = "none";
+  } else if (mode === "countdown") {
+    btnRec.disabled = true; btnRec.style.display = "flex";
+    btnStop.style.display = "none";
+  } else {
+    btnRec.disabled = true; btnRec.style.display = "none";
+    btnStop.disabled = false; btnStop.style.display = "flex";
+  }
+}
+
+async function addWordRecord() {
+  unlockSpeech();
+  setAddWordRecordingState("countdown");
+  await ensureMic();
+  await runCountdown(setAddWordStatus);
+
+  setAddWordRecordingState("recording");
+  setAddWordStatus("Recording… say the prompt now", "var(--red)");
+  startMeter();
+  startProgressBar("addword-progress-bar", RECORD_MS);
+
+  let audio;
+  try { audio = await recordAudio(RECORD_MS); }
+  catch (e) {
+    setAddWordStatus("Microphone error.", "var(--red)");
+    stopMeter(); stopProgressBar("addword-progress-bar"); setAddWordRecordingState("idle");
+    return;
+  }
+  stopMeter(); stopProgressBar("addword-progress-bar"); setAddWordRecordingState("idle");
+
+  const trimmed = trimSilence(audio);
+  if (trimmed.length < 800) { setAddWordStatus("Too quiet — try again.", "var(--amber)"); return; }
+
+  await saveAudio(addWordIndex, addWordSample, trimmed);
+  addWordSample++;
+  updateAddWordDots();
+
+  if (addWordSample >= TRAIN_SAMPLES) {
+    references = await loadAllReferences();
+    buildTrainingScreen();   // keep training screen in sync
+    setAddWordStatus(`Done! "${words[addWordIndex].prompt}" is ready.`, "var(--green)");
+    setTimeout(() => {
+      document.getElementById("main-tabs").style.display = "flex";
+      showScreen("recognize-screen");
+      switchTab("recognize");
+    }, 1200);
+  } else {
+    setAddWordStatus(
+      `Sample ${addWordSample} of ${TRAIN_SAMPLES} saved. Keep going.`,
+      "var(--green)"
+    );
+  }
 }
 
 
@@ -912,12 +988,10 @@ async function init() {
   await loadWords();
 
   if (words.length === 0) {
-    // First run — show setup
     showScreen("setup-screen");
     buildSetupInputs();
   } else {
-    // Returning user — go straight to recognition
-    buildSetupInputs();   // keep setup populated if they navigate there
+    buildSetupInputs();
     buildTrainingScreen();
     references = await loadAllReferences();
     document.getElementById("main-tabs").style.display = "flex";
@@ -925,16 +999,11 @@ async function init() {
     switchTab("recognize");
   }
 
-  // iOS loads voices asynchronously — pre-load them so speak() can
-  // pick the right voice without delay when it's first called.
-  if (speechSynthesis.onvoiceschanged !== undefined) {
+  if (speechSynthesis.onvoiceschanged !== undefined)
     speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
-  }
 
-  // Register service worker for offline support
-  if ("serviceWorker" in navigator) {
+  if ("serviceWorker" in navigator)
     navigator.serviceWorker.register("./sw.js").catch(() => {});
-  }
 }
 
 document.addEventListener("DOMContentLoaded", init);

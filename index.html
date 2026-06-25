@@ -16,155 +16,310 @@
   <header>
     <h1>Vocalink</h1>
     <div class="nav-row" id="main-tabs" style="display:none">
-      <button id="tab-train"     class="btn-small inactive-tab" onclick="switchTab('train')">Train</button>
-      <button id="tab-recognize" class="btn-small active-tab"   onclick="switchTab('recognize')">Speak</button>
+      <button id="tab-train"
+              class="btn-small inactive-tab"
+              onclick="switchTab('train')"
+              title="Go to Training — record your spoken prompts">
+        Train
+      </button>
+      <button id="tab-recognize"
+              class="btn-small active-tab"
+              onclick="switchTab('recognize')"
+              title="Go to Speak — use the app to communicate">
+        Speak
+      </button>
     </div>
   </header>
 
 
   <!-- ══════════════════════════════════════════════════════════
-       SCREEN 1: First-time setup — enter the vocabulary
+       SCREEN 1 — SETUP
+       This is where you define each entry in the vocabulary.
+       Each entry has two parts:
+         • Spoken prompt   — the word or phrase you will say aloud
+                             to the microphone (can be short or long)
+         • Output phrase   — the full sentence the app will speak
+                             in response (can be as long as you like)
+       Example: prompt = "bathroom"
+                output = "Excuse me, could you tell me where the
+                          bathroom is, please?"
+       The app only ever needs to RECOGNISE the left column.
+       The right column is what it SAYS.
        ══════════════════════════════════════════════════════════ -->
 
   <div id="setup-screen" class="screen">
-
     <div class="card">
-      <h2>Welcome — set up your vocabulary</h2>
-      <p style="color:var(--text-dim); font-size:0.95rem; margin-bottom:16px;">
-        Enter the words or short phrases you want to recognize.
-        You can add up to 20. You can change these later.
-      </p>
+      <h2>Set up your vocabulary</h2>
+
+      <div class="guidance-box">
+        <p><strong>Left column — Spoken prompt.</strong>
+          This is what you say into the microphone to trigger a response.
+          It can be one word or a short phrase. Shorter prompts are easier
+          to say consistently; longer prompts give the app more to recognise.
+          Either approach works — choose what feels natural to you.</p>
+        <p><strong>Right column — What the app says.</strong>
+          This is the full phrase the app will speak aloud when it recognises
+          your prompt. It can be a single word or a complete sentence.
+          You will record your voice saying the left column on the next screen;
+          the app will then speak the right column for you automatically.</p>
+        <p>You can have as many entries as you like. Tap <em>Save vocabulary</em>
+          when done, then record samples of each prompt on the Training screen.</p>
+      </div>
+
+      <div class="setup-header-row">
+        <span class="col-label">Spoken prompt</span>
+        <span class="col-label-arrow"></span>
+        <span class="col-label">App says</span>
+      </div>
+
       <div id="word-input-grid"></div>
+
+      <button class="btn-primary" style="margin-top:16px"
+              onclick="saveSetup()"
+              title="Save this vocabulary and go to Training">
+        Save vocabulary →
+      </button>
     </div>
-
-    <button class="btn-primary" onclick="saveSetup()">
-      Save words and continue →
-    </button>
-
   </div>
 
 
   <!-- ══════════════════════════════════════════════════════════
-       SCREEN 2: Training — record samples for each word
+       SCREEN 2 — TRAINING
+       This is where you teach the app to recognise each spoken
+       prompt.  For each entry, you record 8 examples of yourself
+       saying the prompt word or phrase.  The app stores these
+       recordings and uses them as a reference when matching
+       future utterances.
+       The more samples you record, and the more naturally you
+       speak them, the better the recognition accuracy will be.
        ══════════════════════════════════════════════════════════ -->
 
   <div id="train-screen" class="screen">
-
     <div class="card">
       <h2>Training</h2>
-      <p style="color:var(--text-dim); font-size:0.9rem; margin-bottom:14px;">
-        Tap a word, then record yourself saying it
-        <strong style="color:var(--text)">5 times</strong>.
-        Green border = done.
-      </p>
-      <div id="train-word-grid"></div>
-    </div>
 
-    <!-- Recording panel — shown when a word is selected -->
-    <div id="train-panel" class="card" style="display:none">
-
-      <h2>Recording</h2>
-
-      <p style="font-size:1.2rem; font-weight:700; margin-bottom:10px;">
-        Say: <span id="train-word-label" style="color:var(--accent)"></span>
-      </p>
-
-      <div class="sample-dots" id="train-dots"></div>
-
-      <div style="margin-top:16px; margin-bottom:12px;">
-        <div class="section-label" style="margin-bottom:6px;">Microphone level</div>
-        <div id="train-meter-wrap" style="background:var(--surface2);border-radius:8px;height:14px;overflow:hidden">
-          <div id="train-meter-bar" style="height:100%;width:0%;background:var(--accent);border-radius:8px;transition:width 0.05s linear"></div>
-        </div>
-        <div class="section-label" style="margin-bottom:6px; margin-top:10px;">Recording time</div>
-        <div style="background:var(--surface2);border-radius:8px;height:14px;overflow:hidden">
-          <div id="train-progress-bar" style="height:100%;width:0%;background:var(--red);border-radius:8px;"></div>
-        </div>
+      <div class="guidance-box">
+        <p>Tap any word below to record examples of you saying it.
+          Each word needs <strong>8 recordings</strong>.
+          Speak naturally — vary your pace slightly across recordings,
+          the way you actually would in use.  A green badge means a word
+          is fully trained and ready to use.</p>
+        <p>If a word is being recognised poorly, tap it again to re-train
+          it from scratch.  You can also add new words at any time from
+          the Speak screen using the <em>Add Word</em> button.</p>
+        <p><strong>Tip:</strong> you are training the <em>spoken prompt</em>
+          (left column from Setup), not the output phrase.  When you say that
+          prompt during use, the app will speak the longer phrase you entered
+          on the right.</p>
       </div>
 
-      <p id="train-status" class="status-text">Press Record, then say the word.</p>
+      <div id="train-word-grid" class="word-grid"></div>
 
-      <!-- Record / Stop button pair for training -->
-      <div class="record-stop-row" style="margin-top:10px;">
-        <button class="btn-primary" id="btn-train-record" onclick="trainRecord()">
-          ● Record
+      <!-- Recording panel — shown when a tile is tapped -->
+      <div id="train-panel" class="record-panel" style="display:none">
+        <div class="record-panel-header">
+          <span>Say: <strong id="train-word-label"></strong></span>
+          <span class="output-hint" id="train-output-label"></span>
+        </div>
+
+        <div id="train-dots" class="dots-row"></div>
+        <p id="train-status" class="status-text"></p>
+
+        <div class="meter-wrap">
+          <div class="meter-bar" id="train-meter-bar"></div>
+        </div>
+        <div class="progress-wrap">
+          <div class="progress-bar" id="train-progress-bar"></div>
+        </div>
+
+        <div class="btn-row">
+          <button id="btn-train-record"
+                  class="btn-primary"
+                  onclick="trainRecord()"
+                  title="Start a 3-second countdown then record one sample">
+            ● Record
+          </button>
+          <button id="btn-train-stop"
+                  class="btn-danger"
+                  onclick="stopRecording()"
+                  style="display:none"
+                  title="Stop recording early">
+            ■ Stop
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ══════════════════════════════════════════════════════════
+       SCREEN 3 — RECOGNIZE / SPEAK
+       Press Speak, say your prompt, and the app will identify
+       it and read the corresponding output phrase aloud.
+       Confirm if it got it right; if not, pick the correct word
+       so the recording is saved as a training example for the
+       word you actually said — improving accuracy over time.
+       ══════════════════════════════════════════════════════════ -->
+
+  <div id="recognize-screen" class="screen">
+    <div class="card">
+
+      <div class="guidance-box guidance-compact">
+        <p>Press <strong>Speak</strong>, say your prompt word or phrase, then
+          confirm or correct the result. Every confirmed or corrected recording
+          is saved as a new training sample, improving accuracy over time.</p>
+      </div>
+
+      <div class="meter-wrap">
+        <div class="meter-bar" id="meter-bar"></div>
+      </div>
+      <div class="progress-wrap">
+        <div class="progress-bar" id="speak-progress-bar"></div>
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-speak"
+                class="btn-speak"
+                onclick="startRecognition()"
+                title="Start a 3-second countdown, then speak your prompt word">
+          🎙 Speak
         </button>
-        <button class="btn-danger" id="btn-train-stop" onclick="stopRecording()"
-                style="display:none">
+        <button id="btn-speak-stop"
+                class="btn-danger"
+                onclick="stopRecording()"
+                style="display:none"
+                title="Stop recording early">
           ■ Stop
         </button>
       </div>
 
-    </div>
+      <div class="result-display">
+        <div id="result-word" class="result-word"></div>
+        <div id="result-confidence" class="result-confidence"></div>
+        <p id="status-text" class="status-text"></p>
+      </div>
 
-    <div style="display:flex; gap:10px;">
-      <button class="btn-neutral" onclick="showScreen('setup-screen'); buildSetupInputs()">
-        ← Edit words
-      </button>
-      <button class="btn-success" onclick="switchTab('recognize'); document.getElementById('main-tabs').style.display='flex'">
-        Go to Speak →
-      </button>
-    </div>
+      <!-- Confirm row — shown after a match is found -->
+      <div id="confirm-row" class="confirm-row" style="display:none">
+        <button class="btn-yes"
+                onclick="confirmYes()"
+                title="This is correct — save recording and speak the phrase">
+          ✓ Yes
+        </button>
+        <button class="btn-no"
+                onclick="confirmNo()"
+                title="This is wrong — choose the correct word so the recording isn't wasted">
+          ✗ No — correct it
+        </button>
+      </div>
 
+      <!-- Correction picker — shown after "No" -->
+      <div id="correct-row" style="display:none">
+        <p class="correction-label">Which word did you actually say?</p>
+        <p class="correction-hint">Tap the correct word — your recording will be saved
+          as a training sample for it, improving recognition next time.</p>
+        <div id="correct-picker" class="chip-grid"></div>
+      </div>
+
+      <!-- Add Word button — always visible at bottom of Speak screen -->
+      <div class="addword-bar">
+        <button class="btn-small inactive-tab"
+                onclick="showAddWordScreen()"
+                title="Add a new spoken prompt and output phrase, and record samples for it right now">
+          + Add Word
+        </button>
+      </div>
+
+    </div>
   </div>
 
 
   <!-- ══════════════════════════════════════════════════════════
-       SCREEN 3: Recognition — the daily-use screen
+       SCREEN 4 — ADD WORD (on-the-fly)
+       Add a new entry to the vocabulary without going back to
+       the full Setup screen.  Type the spoken prompt and the
+       output phrase, then record 8 samples immediately.
        ══════════════════════════════════════════════════════════ -->
 
-  <div id="recognize-screen" class="screen">
+  <div id="addword-screen" class="screen">
+    <div class="card">
+      <h2>Add a new word</h2>
 
-    <!-- Result display -->
-    <div id="result-box">
-      <div id="result-word" style="color:var(--text-dim)">—</div>
-      <div id="result-confidence"></div>
-    </div>
-
-    <!-- Level meter + progress bar (visible while recording) -->
-    <div>
-      <div id="meter-wrap" style="margin-bottom:8px"><div id="meter-bar"></div></div>
-      <div style="background:var(--surface2);border-radius:8px;height:10px;overflow:hidden;margin-bottom:10px;">
-        <div id="speak-progress-bar" style="height:100%;width:0%;background:var(--red);border-radius:8px;"></div>
+      <div class="guidance-box">
+        <p>Enter the <strong>spoken prompt</strong> — the word or phrase you will say —
+          and the <strong>output phrase</strong> the app should speak in response.
+          Then record 8 samples of your voice saying the prompt.</p>
+        <p>Example: prompt <em>"water"</em> → output <em>"Could I please have a glass of water?"</em></p>
       </div>
-      <p id="status-text" class="status-text">Press the button, then speak.</p>
-    </div>
 
-    <!-- Big speak button + matching Stop button -->
-    <button id="btn-speak" onclick="window.startRecognition()">
-      <span>🎙 Speak</span>
-      <span class="sub">Press, then say a word</span>
-    </button>
+      <div class="addword-inputs">
+        <label>
+          <span class="field-label">Spoken prompt</span>
+          <input type="text" id="addword-prompt-input"
+                 placeholder="e.g. water"
+                 title="The word or phrase you will say to the microphone"
+                 autocapitalize="none" autocorrect="off" spellcheck="false">
+        </label>
+        <label>
+          <span class="field-label">What the app will say</span>
+          <input type="text" id="addword-output-input"
+                 placeholder="e.g. Could I please have a glass of water?"
+                 title="The full phrase the app speaks when it recognises your prompt"
+                 autocorrect="off" spellcheck="false">
+        </label>
+      </div>
 
-    <button id="btn-speak-stop" class="btn-danger btn-speak-stop"
-            onclick="stopRecording()" style="display:none">
-      ■ Stop recording
-    </button>
-
-    <!-- Confirm / reject row — hidden until match is made -->
-    <div id="confirm-row" style="display:none">
-      <button class="btn-success" onclick="confirmYes()">✓ Yes</button>
-      <button class="btn-danger"  onclick="confirmNo()">✗ No</button>
-    </div>
-
-    <hr class="divider">
-
-    <!-- Quick link back to training -->
-    <div style="display:flex; gap:10px;">
-      <button class="btn-neutral btn-small"
-              onclick="switchTab('train')">
-        Train more words
+      <button id="btn-addword-commit"
+              class="btn-primary"
+              onclick="addWordCommit()"
+              title="Confirm these entries and move to recording samples">
+        Confirm and record samples →
       </button>
-      <button class="btn-neutral btn-small"
-              onclick="showScreen('setup-screen'); buildSetupInputs()">
-        Edit vocabulary
+
+      <!-- Recording section — revealed after commit -->
+      <div id="addword-record-section" style="display:none">
+        <div class="record-panel-header">
+          <span>Say: <strong id="addword-word-label"></strong></span>
+          <span class="output-hint" id="addword-output-label"></span>
+        </div>
+
+        <div id="addword-dots" class="dots-row"></div>
+        <p id="addword-status" class="status-text"></p>
+
+        <div class="meter-wrap">
+          <div class="meter-bar" id="addword-meter-bar"></div>
+        </div>
+        <div class="progress-wrap">
+          <div class="progress-bar" id="addword-progress-bar"></div>
+        </div>
+
+        <div class="btn-row">
+          <button id="btn-addword-record"
+                  class="btn-primary"
+                  onclick="addWordRecord()"
+                  title="Record one sample of the new prompt">
+            ● Record
+          </button>
+          <button id="btn-addword-stop"
+                  class="btn-danger"
+                  onclick="stopRecording()"
+                  style="display:none"
+                  title="Stop recording early">
+            ■ Stop
+          </button>
+        </div>
+      </div>
+
+      <button class="btn-small inactive-tab"
+              style="margin-top:20px"
+              onclick="switchTab('recognize')"
+              title="Cancel and go back to Speak without saving">
+        ← Cancel
       </button>
     </div>
-
   </div>
 
 </div><!-- #app -->
-
 <script src="app.js"></script>
 </body>
 </html>
