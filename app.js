@@ -489,12 +489,42 @@ function bestMatch(queryMFCC, refs) {
 
 
 // ── Text-to-speech ────────────────────────────────────────────────
+//
+// iOS Safari requires speechSynthesis.speak() to be called
+// synchronously inside a user-gesture handler. Any await before it
+// breaks that requirement and iOS silently refuses to speak.
+//
+// Fix has two parts:
+//   1. unlockSpeech() — fires a silent utterance on the very first
+//      button tap, while we're still inside the gesture. This warms
+//      up the audio session so later calls work even after awaits.
+//   2. speak() — cancels any queued utterance first (iOS bug where
+//      the queue gets stuck), waits a tick, then speaks.
+
+let _speechUnlocked = false;
+
+function unlockSpeech() {
+  if (_speechUnlocked) return;
+  _speechUnlocked = true;
+  const silent = new SpeechSynthesisUtterance(" ");
+  silent.volume = 0;
+  silent.rate   = 1;
+  speechSynthesis.speak(silent);
+}
 
 function speak(text) {
-  const utt  = new SpeechSynthesisUtterance(text);
-  utt.rate   = 0.9;
-  utt.volume = 1.0;
-  speechSynthesis.speak(utt);
+  // Cancel anything stuck in the queue (common iOS glitch)
+  speechSynthesis.cancel();
+  setTimeout(() => {
+    const utt  = new SpeechSynthesisUtterance(text);
+    utt.rate   = 0.7;   // slightly slower — easier to hear on iPad speakers
+    utt.volume = 1.0;
+    // Pick the best available local voice for English
+    const voices = speechSynthesis.getVoices();
+    const local  = voices.find(v => v.localService && v.lang.startsWith("en"));
+    if (local) utt.voice = local;
+    speechSynthesis.speak(utt);
+  }, 100);  // small delay lets cancel() fully flush before speaking
 }
 
 
@@ -688,6 +718,9 @@ function setTrainRecordingState(mode) {
 }
 
 async function trainRecord() {
+  // Unlock iOS audio engine synchronously before any await
+  unlockSpeech();
+
   setTrainRecordingState("countdown");
   await ensureMic();
 
@@ -770,6 +803,9 @@ function setSpeakRecordingState(mode) {
 }
 
 window.startRecognition = async function() {
+  // Unlock iOS audio engine synchronously before any await
+  unlockSpeech();
+
   const trained = Object.keys(references).length;
   if (trained === 0) {
     setStatus("No words trained yet. Go to Training first.", "var(--amber)");
@@ -887,6 +923,12 @@ async function init() {
     document.getElementById("main-tabs").style.display = "flex";
     showScreen("recognize-screen");
     switchTab("recognize");
+  }
+
+  // iOS loads voices asynchronously — pre-load them so speak() can
+  // pick the right voice without delay when it's first called.
+  if (speechSynthesis.onvoiceschanged !== undefined) {
+    speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
   }
 
   // Register service worker for offline support
