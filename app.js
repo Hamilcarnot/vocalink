@@ -124,6 +124,7 @@ function dbDelete(store, key) {
 async function saveWords(list) {
   words = list;
   await dbPut("meta", "words", JSON.stringify(list));
+  if (window.syncMenuVocab) window.syncMenuVocab();
 }
 
 async function loadWords() {
@@ -800,6 +801,7 @@ async function confirmYes() {
   references = await loadAllReferences();
 
   const w = words[pendingMatch.index];
+  if (window.menuBumpFrequency) window.menuBumpFrequency(w.prompt);
   speak(w.output);
   setStatus(`Speaking: "${w.output}"`, "var(--green)");
   document.getElementById("result-word").textContent = w.output;
@@ -852,6 +854,7 @@ async function assignCorrection(correctIndex) {
     await saveAudio(correctIndex, count, _lastAudio);
     references = await loadAllReferences();
     const w = words[correctIndex];
+    if (window.menuBumpFrequency) window.menuBumpFrequency(w.prompt);
     setStatus(`Saved as "${w.prompt}". ${TRAIN_SAMPLES - Math.min(count + 1, TRAIN_SAMPLES)} more samples help accuracy.`, "var(--green)");
   }
   pendingMatch = null;
@@ -977,7 +980,11 @@ function switchTab(tab) {
     "btn-small " + (tab === "train" ? "active-tab" : "inactive-tab");
   document.getElementById("tab-recognize").className =
     "btn-small " + (tab === "recognize" ? "active-tab" : "inactive-tab");
-  showScreen(tab === "train" ? "train-screen" : "recognize-screen");
+  const tabMenu = document.getElementById("tab-menu");
+  if (tabMenu) tabMenu.className = "btn-small " + (tab === "menu" ? "active-tab" : "inactive-tab");
+
+  const screenId = tab === "train" ? "train-screen" : tab === "menu" ? "menu-screen" : "recognize-screen";
+  showScreen(screenId);
 }
 
 
@@ -986,6 +993,8 @@ function switchTab(tab) {
 async function init() {
   db = await openDB();
   await loadWords();
+  if (window.syncMenuVocab) window.syncMenuVocab();
+
 
   if (words.length === 0) {
     showScreen("setup-screen");

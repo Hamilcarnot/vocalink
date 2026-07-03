@@ -28,6 +28,12 @@
               title="Go to Speak — use the app to communicate">
         Speak
       </button>
+            <button id="tab-menu"
+              class="btn-small inactive-tab"
+              onclick="switchTab('menu')"
+              title="Go to Menu — reach a word by tapping, without speaking or typing">
+        Menu
+      </button>
     </div>
   </header>
 
@@ -319,8 +325,26 @@
     </div>
   </div>
 
+  <div id="menu-screen" class="screen">
+    <div class="card">
+      <h2>Menu</h2>
+      <div class="guidance-box guidance-compact">
+        <p>Tap through the options below to reach a word without speaking or typing.
+          The words you use most will keep moving toward fewer taps.</p>
+      </div>
+      <div id="menu-result" class="result-word"></div>
+      <div id="menu-options" class="chip-grid"></div>
+      <button class="btn-small inactive-tab" style="margin-top:16px"
+              onclick="menuReset()"
+              title="Start over from the top of the menu">
+        ↺ Start Over
+      </button>
+    </div>
+  </div>
+
 </div><!-- #app -->
 <script src="app.js"></script>
 <script src="menu-speller.js"></script>
+<script src="menu-integration.js"></script>
 </body>
 </html>
