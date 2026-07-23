@@ -4,7 +4,7 @@
 // serves from cache on subsequent loads (offline support).
 // ================================================================
 
-const CACHE = "vocalink-v2";
+const CACHE = "vocalink-v3";
 const SHELL = ["./", "./index.html", "./app.js", "./style.css"];
 
 self.addEventListener("install", (e) => {

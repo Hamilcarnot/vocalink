@@ -452,6 +452,32 @@ function speak(text) {
 }
 
 
+// ── Type & Speak (free keyboard entry) ────────────────────────────
+
+const TYPE_MAX = 1000;
+
+function typeSpeak() {
+  const box  = document.getElementById("type-input");
+  const text = (box.value || "").trim();
+  if (!text) return;
+  unlockSpeech();
+  speak(text.slice(0, TYPE_MAX));
+}
+
+function typeClear() {
+  const box = document.getElementById("type-input");
+  box.value = "";
+  updateTypeCount();
+  box.focus();
+}
+
+function updateTypeCount() {
+  const box = document.getElementById("type-input");
+  const lbl = document.getElementById("type-count");
+  if (box && lbl) lbl.textContent = box.value.length + " / " + TYPE_MAX;
+}
+
+
 // ── Progress bar ──────────────────────────────────────────────────
 
 let _progressRAF = null, _progressStart = null;
@@ -977,7 +1003,20 @@ function switchTab(tab) {
     "btn-small " + (tab === "train" ? "active-tab" : "inactive-tab");
   document.getElementById("tab-recognize").className =
     "btn-small " + (tab === "recognize" ? "active-tab" : "inactive-tab");
-  showScreen(tab === "train" ? "train-screen" : "recognize-screen");
+  const tabMenu = document.getElementById("tab-menu");
+  if (tabMenu) tabMenu.className = "btn-small " + (tab === "menu" ? "active-tab" : "inactive-tab");
+  const tabType = document.getElementById("tab-type");
+  if (tabType) tabType.className = "btn-small " + (tab === "type" ? "active-tab" : "inactive-tab");
+
+  const screenId = tab === "train" ? "train-screen"
+                 : tab === "menu"  ? "menu-screen"
+                 : tab === "type"  ? "type-screen"
+                 : "recognize-screen";
+  showScreen(screenId);
+  if (tab === "type") {
+    const box = document.getElementById("type-input");
+    if (box) box.focus();
+  }
 }
 
 
@@ -1001,6 +1040,9 @@ async function init() {
 
   if (speechSynthesis.onvoiceschanged !== undefined)
     speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+
+  const typeBox = document.getElementById("type-input");
+  if (typeBox) typeBox.addEventListener("input", updateTypeCount);
 
   if ("serviceWorker" in navigator)
     navigator.serviceWorker.register("./sw.js").catch(() => {});

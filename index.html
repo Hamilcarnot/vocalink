@@ -28,6 +28,18 @@
               title="Go to Speak — use the app to communicate">
         Speak
       </button>
+      <button id="tab-type"
+              class="btn-small inactive-tab"
+              onclick="switchTab('type')"
+              title="Go to Type — write anything and have it spoken aloud">
+        Type
+      </button>
+            <button id="tab-menu"
+              class="btn-small inactive-tab"
+              onclick="switchTab('menu')"
+              title="Go to Menu — reach a word by tapping, without speaking or typing">
+        Menu
+      </button>
     </div>
   </header>
 
@@ -319,7 +331,67 @@
     </div>
   </div>
 
+  <!-- ══════════════════════════════════════════════════════════
+       SCREEN 5 — TYPE & SPEAK
+       Free keyboard entry.  Type anything — a word, a sentence,
+       several sentences — and when it reads the way you want,
+       press Speak It to have the whole thing spoken aloud through
+       the same voice used everywhere else in the app.
+       ══════════════════════════════════════════════════════════ -->
+
+  <div id="type-screen" class="screen">
+    <div class="card">
+      <h2>Type &amp; Speak</h2>
+
+      <div class="guidance-box guidance-compact">
+        <p>Type anything below — a word, a sentence, a paragraph.
+          When it reads the way you want, press <strong>🔊 Speak it</strong>
+          and everything in the box is spoken together.
+          <strong>Clear</strong> empties the box for the next thought.</p>
+      </div>
+
+      <textarea id="type-input" class="type-input" rows="5" maxlength="1000"
+                placeholder="Type what you want said…"
+                title="Write anything here, then press Speak it"
+                autocapitalize="sentences" spellcheck="true"></textarea>
+      <div class="type-meta"><span id="type-count">0 / 1000</span></div>
+
+      <div class="btn-row">
+        <button id="btn-type-speak"
+                class="btn-speak"
+                onclick="typeSpeak()"
+                title="Speak everything in the box aloud">
+          🔊 Speak it
+        </button>
+        <button class="btn-small inactive-tab"
+                onclick="typeClear()"
+                title="Erase the box and start fresh">
+          ✕ Clear
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="menu-screen" class="screen">
+    <div class="card">
+      <h2>Menu</h2>
+      <div class="guidance-box guidance-compact">
+        <p>Tap through the options below to reach a word without speaking or typing.
+          The words you use most will keep moving toward fewer taps.</p>
+      </div>
+      <div id="menu-result" class="result-word"></div>
+      <div id="menu-options" class="chip-grid"></div>
+      <button class="btn-small inactive-tab" style="margin-top:16px"
+              onclick="menuReset()"
+              title="Start over from the top of the menu">
+        ↺ Start Over
+      </button>
+    </div>
+  </div>
+
 </div><!-- #app -->
 <script src="app.js"></script>
+<script src="menu-speller.js"></script>
+<script src="menu-integration.js"></script>
 </body>
 </html>
